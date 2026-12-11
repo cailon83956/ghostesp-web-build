@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+uploads/
+output/
+build-history.json
+build-history.json.tmp
