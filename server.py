@@ -258,6 +258,31 @@ def clear_history():
             pass
 
 
+def delete_source_tree(tree):
+    """Xóa một cây source trong SOURCE_DIR. Trả (ok, error, http_code).
+
+    Chỉ xóa thư mục con trực tiếp của SOURCE_DIR: chặn tên chứa '/', '..',
+    tên ẩn (gồm thư mục staging khi upload), và cây đang build dở.
+    File output (flash/app/log đã build) không bị đụng tới."""
+    if not tree or "/" in tree or "\\" in tree or tree in (".", "..") \
+            or tree.startswith("."):
+        return False, "Tên cây source không hợp lệ.", 400
+    with state_lock:
+        running = state.get("status") == "running" and state.get("tree") == tree
+    if running:
+        return False, "Cây này đang được build, đợi build xong rồi hãy xóa.", 409
+    target = _safe_join(SOURCE_DIR, tree)
+    if not target or target == os.path.abspath(SOURCE_DIR):
+        return False, "Tên cây source không hợp lệ.", 400
+    if os.path.islink(target):
+        os.unlink(target)
+        return True, "", 200
+    if not os.path.isdir(target):
+        return False, "Không thấy cây source: " + tree, 404
+    shutil.rmtree(target)
+    return True, "", 200
+
+
 load_history()
 
 
@@ -1073,7 +1098,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
   <label for="tree">Cây source</label>
   <div class="row">
     <div><select id="tree"></select></div>
-    <div style="flex:0 0 64px"><button id="refreshBtn" style="margin-top:0;background:#374151;color:#fff">↻</button></div>
+    <div style="flex:0 0 118px;display:flex;gap:6px">
+      <button id="refreshBtn" style="margin-top:0;background:#374151;color:#fff;flex:0 0 40px" title="Làm mới danh sách cây">↻</button>
+      <button id="deleteTreeBtn" style="margin-top:0;background:#7f1d1d;color:#fff;flex:1" title="Xóa cây source đang chọn khỏi máy">🗑️</button>
+    </div>
   </div>
   <div class="row">
     <div>
@@ -1275,6 +1303,7 @@ async function poll() {
   }
   document.getElementById('buildBtn').disabled = (s.status === 'running');
   document.getElementById('clearLogBtn').disabled = (s.status === 'running');
+  document.getElementById('deleteTreeBtn').disabled = (s.status === 'running');
 }
 
 function showDownloads(dls) {
@@ -1487,6 +1516,29 @@ document.getElementById('clearLogBtn').onclick = async () => {
   }
 };
 
+document.getElementById('deleteTreeBtn').onclick = async () => {
+  const tree = document.getElementById('tree').value;
+  if (!tree) { alert('Chưa có cây source nào để xóa.'); return; }
+  if (!confirm('Xóa toàn bộ source "' + tree + '" khỏi máy build?\n'
+               + 'Thao tác này không khôi phục được.\n'
+               + 'File flash đã build vẫn còn tải được trong mục Lịch sử build.')) return;
+  const btn = document.getElementById('deleteTreeBtn');
+  btn.disabled = true;
+  try {
+    const j = await fetchJson('/api/tree/delete', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({tree})});
+    if (!j.ok) throw new Error(j.error || 'Xóa source thất bại');
+    document.getElementById('downloads').innerHTML = '';
+    await loadTrees();  // loadTrees có thể đặt lại status theo cây mới chọn...
+    setStatus('Đã xóa source ' + tree + '.', '');  // ...nên báo xóa sau cùng
+  } catch (e) {
+    setStatus('❌ Xóa source thất bại: ' + e.message, 'failed');
+  } finally {
+    btn.disabled = false;
+  }
+};
+
 document.getElementById('refreshBtn').onclick = loadTrees;
 loadTrees();
 loadHistory();
@@ -1613,6 +1665,17 @@ class Handler(BaseHTTPRequestHandler):
             body = self.rfile.read(length)
             result = handle_upload(body, self.headers.get("Content-Type") or "")
             self._send_json(result, 200 if result.get("ok") else 400)
+        elif u.path == "/api/tree/delete":
+            try:
+                body = json.loads(self.rfile.read(length) or b"{}")
+            except Exception:
+                self._send_json({"ok": False, "error": "JSON không hợp lệ."}, 400)
+                return
+            ok, err, code = delete_source_tree(str(body.get("tree") or "").strip())
+            if ok:
+                self._send_json({"ok": True, "tree": str(body.get("tree") or "").strip()})
+            else:
+                self._send_json({"ok": False, "error": err}, code)
         elif u.path == "/api/log/clear":
             self.rfile.read(length)
             with log_lock:
