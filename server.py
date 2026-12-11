@@ -121,9 +121,13 @@ def _now_iso(ts=None):
 
 
 def _save_history_locked():
-    tmp = HISTORY_FILE + ".tmp"
+    # File tạm riêng theo tiến trình+luồng: restart có thể có 2 tiến trình
+    # cùng ghi, dùng chung một .tmp sẽ làm hỏng JSON. Định dạng mới bọc
+    # trong {"version":1,"entries":[...]} để phân biệt "xóa hết" với hỏng file.
+    tmp = "%s.tmp%d.%d" % (HISTORY_FILE, os.getpid(), threading.get_ident())
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(_build_history, f, ensure_ascii=False, indent=1)
+        json.dump({"version": 1, "entries": _build_history}, f,
+                  ensure_ascii=False, indent=1)
     os.replace(tmp, HISTORY_FILE)
 
 
@@ -185,14 +189,20 @@ def _backfill_history():
 def load_history():
     global _build_history
     with history_lock:
+        data = None
         if os.path.exists(HISTORY_FILE):
             try:
                 with open(HISTORY_FILE, encoding="utf-8") as f:
                     data = json.load(f)
-                _build_history = data if isinstance(data, list) else []
             except Exception:  # noqa: BLE001
-                _build_history = []
+                data = None
+        if isinstance(data, dict) and isinstance(data.get("entries"), list):
+            _build_history = data["entries"]  # định dạng mới: [] = chủ ý xóa hết
+        elif isinstance(data, list) and data:
+            _build_history = data  # định dạng cũ không rỗng: giữ nguyên
         else:
+            # Chưa có file / file hỏng / list rỗng định dạng cũ: khôi phục từ
+            # các file flash còn trong output/ thay vì mất sạch lịch sử.
             _build_history = _backfill_history()
             try:
                 _save_history_locked()
@@ -1050,6 +1060,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .hbtn { width: auto; padding: 6px 12px; margin: 8px 8px 0 0; font-size: 13px;
           background: #374151; color: #f3f4f6; }
   .hbtn.danger { background: #7f1d1d; }
+  .hbtn:disabled { opacity: .5; cursor: default; }
   .hint { font-size: 12px; color: #9ca3af; margin-top: 8px; line-height: 1.5; }
   .check { font-size: 14px; margin-top: 12px; }
 </style>
@@ -1084,6 +1095,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
   <button id="buildBtn">Build</button>
   <div id="status">Chưa build.</div>
   <div id="downloads"></div>
+  <div>
+    <span class="hint">Log build trực tiếp:</span>
+    <button id="clearLogBtn" class="hbtn">🧹 Xóa log</button>
+  </div>
   <div id="log"></div>
 </div>
 
@@ -1259,6 +1274,7 @@ async function poll() {
     loadHistory();
   }
   document.getElementById('buildBtn').disabled = (s.status === 'running');
+  document.getElementById('clearLogBtn').disabled = (s.status === 'running');
 }
 
 function showDownloads(dls) {
@@ -1455,6 +1471,22 @@ document.getElementById('histClearBtn').onclick = async () => {
   } catch (e) { setStatus('❌ ' + e.message, 'failed'); }
 };
 
+document.getElementById('clearLogBtn').onclick = async () => {
+  const btn = document.getElementById('clearLogBtn');
+  btn.disabled = true;
+  try {
+    const j = await fetchJson('/api/log/clear', {method: 'POST'});
+    if (!j.ok) throw new Error(j.error || 'Xóa log thất bại');
+    logOffset = 0;
+    document.getElementById('log').textContent = '';
+    setStatus('Đã xóa log trên màn hình.', '');
+  } catch (e) {
+    setStatus('❌ Xóa log thất bại: ' + e.message, 'failed');
+  } finally {
+    btn.disabled = false;
+  }
+};
+
 document.getElementById('refreshBtn').onclick = loadTrees;
 loadTrees();
 loadHistory();
@@ -1581,6 +1613,11 @@ class Handler(BaseHTTPRequestHandler):
             body = self.rfile.read(length)
             result = handle_upload(body, self.headers.get("Content-Type") or "")
             self._send_json(result, 200 if result.get("ok") else 400)
+        elif u.path == "/api/log/clear":
+            self.rfile.read(length)
+            with log_lock:
+                log_lines.clear()
+            self._send_json({"ok": True})
         elif u.path == "/api/history/clear":
             self.rfile.read(length)
             clear_history()
