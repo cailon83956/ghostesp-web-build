@@ -98,7 +98,27 @@ Ví dụ máy Boxd qua Tailscale: `http://100.97.208.80:8000`
 Đổi port: `GHOSTESP_BUILD_PORT=8123 ./start.sh`
 Đổi thư mục source: `GHOSTESP_SOURCE_DIR=~/workspace/ghostesp ./start.sh`
 
-## Build
+## Build sketch Arduino
+
+Cây nào chứa sketch `.ino` (thư mục trùng tên file, sâu tối đa 2 cấp) và không
+phải dự án ESP-IDF (`CMakeLists.txt` + `sdkconfig`) sẽ được tự nhận là
+**Arduino**. Chọn cây đó trên web sẽ hiện ô chọn board **FQBN** (danh sách đọc từ
+core esp32 đã cài bằng arduino-cli, ví dụ `esp32:esp32:esp32doit-devkit-v1`),
+ẩn các ô target/board của ESP-IDF. Bấm Build, server gọi `arduino-cli compile`,
+tự cài thư viện phổ biến còn thiếu (`TFT_eSPI`, `TJpg_Decoder` nếu sketch
+#include), tự chép file `TFT_eSPI_User_Setup.h` đi kèm vào thư viện TFT_eSPI
+(giữ bản gốc ở `User_Setup.h.orig`), rồi gộp flash bằng esptool cho board ESP32
+thành `<cây>-<board>-flash.bin` để tải xuống như ESP-IDF. Đặt
+`"fqbn": "esp32:esp32:esp32doit-devkit-v1"` trong `ghostesp-build.json` để chọn
+board mặc định cho cây.
+
+Máy build cần có `arduino-cli` và board package `esp32:esp32@2.0.17`:
+```bash
+arduino-cli core update-index
+arduino-cli core install esp32:esp32@2.0.17   # thêm URL index của Espressif nếu thiếu
+```
+
+## Build (ESP-IDF)
 
 1. Chọn cây source (ví dụ `GhostESP-Gay-v44`).
 2. Chọn **cấu hình board** trong source (`configs/sdkconfig.<Board>`, ví dụ
