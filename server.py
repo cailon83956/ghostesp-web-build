@@ -29,7 +29,6 @@ Bảo mật: KHÔNG có đăng nhập — chỉ chạy trong mạng nhà / Tails
 """
 
 import argparse
-import glob
 import json
 import os
 import re
@@ -66,7 +65,7 @@ ARCHIVE_FORMATS = (
 BUILD_CONFIG_FILES = ["ghostesp-build.json", "build-config.json", "ghostesp.json"]
 BUILD_CONFIG_KEYS = {
     "jobs", "clean", "target", "sdkconfig", "sdkconfig_defaults",
-    "sdkconfig_overrides", "merge_bin", "app_bin", "name", "fqbn",
+    "sdkconfig_overrides", "merge_bin", "app_bin", "name",
     "idf_version", "description",
 }
 VALID_TARGETS = {
@@ -226,8 +225,7 @@ def get_history():
         out = []
         for e in _build_history:
             c = dict(e)
-            c.setdefault("kind", "espidf")
-            c.setdefault("fqbn", "")
+            c.setdefault("kind", "espidf")  # mục cũ (gồm cả Arduino đã gỡ) hiện như ESP-IDF
             for key, fk in (("flash_exists", "flash_file"),
                             ("app_exists", "app_file"),
                             ("log_exists", "log_file")):
@@ -358,81 +356,6 @@ def _board_configs(tree_path):
     return out
 
 
-def find_arduino_sketch(tree_path):
-    """Tìm sketch Arduino trong cây: ưu tiên thư mục trùng tên file .ino
-    (đúng chuẩn Arduino), tối đa sâu 2 cấp. Trả dict dir/file/name hoặc None."""
-    exact, any_ino = [], []
-    skip = {".git", "build", "ard-build-out", "__pycache__"}
-    for root, dirs, files in os.walk(tree_path):
-        rel = os.path.relpath(root, tree_path)
-        depth = 0 if rel == "." else rel.count(os.sep) + 1
-        if depth > 2:
-            dirs[:] = []
-            continue
-        dirs[:] = [d for d in dirs if d not in skip and not d.startswith(".")]
-        for fn in files:
-            if fn.endswith(".ino"):
-                item = (os.path.join(root, fn), depth)
-                any_ino.append(item)
-                if os.path.basename(root) == fn[: -len(".ino")]:
-                    exact.append(item)
-    pool = exact or any_ino
-    if not pool:
-        return None
-    pool.sort(key=lambda x: (x[1], x[0]))
-    fpath = pool[0][0]
-    sdir = os.path.dirname(fpath)
-    return {
-        "dir": os.path.relpath(sdir, tree_path),
-        "file": os.path.relpath(fpath, tree_path),
-        "name": os.path.basename(sdir) if os.path.basename(sdir) else os.path.basename(fpath)[: -len(".ino")],
-        "stem": os.path.basename(fpath)[: -len(".ino")],
-    }
-
-
-_ARDUINO_FQBNS = None
-
-
-def arduino_fqbn_list():
-    """Danh sách board esp32:* đọc từ boards.txt của core đã cài (mới nhất),
-    dự phòng bằng vài board phổ biến nếu không đọc được."""
-    global _ARDUINO_FQBNS
-    if _ARDUINO_FQBNS is not None:
-        return _ARDUINO_FQBNS
-    out, seen = [], set()
-    files = sorted(glob.glob(os.path.expanduser(
-        "~/.arduino15/packages/esp32/hardware/esp32/*/boards.txt")))
-    if files:
-        try:
-            with open(files[-1], encoding="utf-8", errors="replace") as f:
-                for line in f:
-                    m = re.match(r"^([A-Za-z0-9_\-]+)\.name=(.+)$", line.strip())
-                    if m and m.group(1) not in seen:
-                        seen.add(m.group(1))
-                        out.append({"fqbn": "esp32:esp32:" + m.group(1),
-                                    "label": m.group(2).strip(),
-                                    "board": m.group(1)})
-        except OSError:
-            out = []
-    if not out:
-        out = [
-            {"fqbn": "esp32:esp32:esp32doit-devkit-v1", "label": "ESP32 Dev Module", "board": "esp32doit-devkit-v1"},
-            {"fqbn": "esp32:esp32:nodemcu-32s", "label": "NodeMCU-32S", "board": "nodemcu-32s"},
-            {"fqbn": "esp32:esp32:esp32-s3-devkitc-1", "label": "ESP32-S3 DevKitC-1", "board": "esp32-s3-devkitc-1"},
-            {"fqbn": "esp32:esp32:esp32c3dev", "label": "ESP32C3 Dev Module", "board": "esp32c3dev"},
-        ]
-    _ARDUINO_FQBNS = out
-    return out
-
-
-def default_arduino_fqbn():
-    lst = arduino_fqbn_list()
-    for x in lst:
-        if x["board"] == "esp32doit-devkit-v1":
-            return x["fqbn"]
-    return lst[0]["fqbn"] if lst else "esp32:esp32:esp32doit-devkit-v1"
-
-
 def _apply_sdkconfig_overrides(tree_path, overrides):
     """Áp dòng CONFIG_... vào sdkconfig + sdkconfig.defaults: bỏ dòng cũ của
     cùng khóa rồi thêm dòng mới ở cuối (tránh trùng khóa). Trả số file đã sửa."""
@@ -495,9 +418,9 @@ def load_build_config(tree_path):
         "config_file": None, "config_error": None, "unknown_keys": [],
         "jobs": None, "clean": False, "target": None, "sdkconfig": None,
         "sdkconfig_defaults": None, "sdkconfig_overrides": [],
-        "merge_bin": True, "app_bin": None, "fqbn": None,
+        "merge_bin": True, "app_bin": None,
         "name": None, "idf_version": None, "description": None,
-        "kind": None, "sketch": "", "sketch_dir": "", "available_fqbns": [],
+        "kind": None,
         "detected_target": _parse_sdkconfig_target(tree_path),
         "detected_targets": [], "available_sdkconfigs": [],
         "board_configs": _board_configs(tree_path),
@@ -561,12 +484,6 @@ def load_build_config(tree_path):
                 else:
                     errors.append("sdkconfig_overrides phải là danh sách dòng "
                                   "CONFIG_...=giá_trị")
-            elif key == "fqbn":
-                if isinstance(val, str) and re.fullmatch(
-                        r"[a-z0-9_]+:[a-z0-9_]+:[A-Za-z0-9_\-\.,=]+", val.strip()):
-                    cfg[key] = val.strip()
-                else:
-                    errors.append("fqbn không hợp lệ (định dạng package:core:board)")
             elif key == "name":
                 if isinstance(val, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", val) and ".." not in val:
                     cfg["name"] = val
@@ -594,19 +511,8 @@ def list_trees():
         cfg = load_build_config(path)
         has_sdk = bool(cfg["available_sdkconfigs"] or cfg["detected_target"]
                        or cfg["config_file"])
-        sketch = find_arduino_sketch(path)
-        if has_cmake and has_sdk:
-            kind = "espidf"
-        elif sketch:
-            kind = "arduino"
-        else:
-            continue
-        cfg["kind"] = kind
-        cfg["sketch"] = sketch["file"] if sketch else ""
-        cfg["sketch_dir"] = sketch["dir"] if sketch else ""
-        cfg["available_fqbns"] = arduino_fqbn_list() if kind == "arduino" else []
-        if kind == "arduino" and not cfg.get("fqbn"):
-            cfg["fqbn"] = default_arduino_fqbn()
+        kind = "espidf" if (has_cmake and has_sdk) else "unknown"
+        cfg["kind"] = kind  # unknown vẫn hiện để xem và xóa được bằng nút 🗑️
         out_name = cfg.get("name") or name
         try:
             out_files = sorted(os.listdir(OUTPUT_DIR))
@@ -651,247 +557,6 @@ def run_cmd(cmd, cwd, jobs, log_path):
     return proc.returncode
 
 
-def _arduino_cli_bin():
-    p = shutil.which("arduino-cli")
-    if p:
-        return p
-    bundled = ("/opt/arduino-ide_2.3.11_Linux_64bit/resources/app/lib/"
-               "backend/resources/arduino-cli")
-    return bundled if os.path.exists(bundled) else "arduino-cli"
-
-
-def _find_tft_setup(tree_path):
-    cand = os.path.join(tree_path, "TFT_eSPI_User_Setup.h")
-    if os.path.isfile(cand):
-        return cand
-    skip = {".git", "build", "ard-build-out", "__pycache__"}
-    for root, dirs, files in os.walk(tree_path):
-        rel = os.path.relpath(root, tree_path)
-        depth = 0 if rel == "." else rel.count(os.sep) + 1
-        if depth > 2:
-            dirs[:] = []
-            continue
-        dirs[:] = [d for d in dirs if d not in skip and not d.startswith(".")]
-        if "TFT_eSPI_User_Setup.h" in files:
-            return os.path.join(root, "TFT_eSPI_User_Setup.h")
-    return None
-
-
-def _find_esptool_py():
-    cands = sorted(glob.glob(os.path.expanduser(
-        "~/.arduino15/packages/esp32/tools/esptool_py/*/esptool.py")))
-    return cands[-1] if cands else None
-
-
-def run_arduino_build(tree, jobs, clean, fqbn_override=None):
-    """Build một sketch Arduino bằng arduino-cli, gộp flash cho ESP32 nếu có thể."""
-    set_state(status="running", tree=tree, exit_code=None, message="Đang build...",
-              downloads=[], started_at=time.strftime("%H:%M:%S"), finished_at=None)
-    clear_log()
-    tree_path = os.path.join(SOURCE_DIR, tree)
-    log_path = os.path.join(OUTPUT_DIR, tree + "-build.log")
-    if os.path.exists(log_path):
-        os.remove(log_path)
-    started_ts = time.time()
-    hist = {"id": uuid.uuid4().hex[:12], "tree": tree, "kind": "arduino",
-            "fqbn": fqbn_override or "", "sdkconfig": "", "target": "",
-            "board": "", "jobs": jobs, "clean": bool(clean), "config_file": ""}
-    downloaded = {"flash_file": "", "app_file": "", "log_file": tree + "-build.log"}
-
-    def set_downloaded(dls):
-        for d in dls or []:
-            fn = os.path.basename(d.get("url", ""))
-            if fn.endswith("-flash.bin") or fn.endswith("-flash.hex"):
-                downloaded["flash_file"] = fn
-            elif fn.endswith("-app.bin"):
-                downloaded["app_file"] = fn
-            elif fn.endswith("-build.log"):
-                downloaded["log_file"] = fn
-
-    def record(status, code, msg):
-        entry = dict(hist)
-        ff = downloaded.get("flash_file") or ""
-        fpath = os.path.join(OUTPUT_DIR, ff) if ff else ""
-        entry.update({
-            "status": status, "exit_code": code, "message": msg,
-            "started_at": _now_iso(started_ts), "finished_at": _now_iso(),
-            "finished_ts": time.time(),
-            "duration_sec": round(time.time() - started_ts),
-            "flash_size": os.path.getsize(fpath) if fpath and os.path.isfile(fpath) else 0,
-            "backfilled": False,
-        })
-        entry.update(downloaded)
-        record_history(entry)
-
-    def fail(msg, code):
-        set_state(status="failed", exit_code=code, message=msg,
-                  finished_at=time.strftime("%H:%M:%S"))
-        append_log("=== " + msg + " ===")
-        record("failed", code, msg)
-
-    try:
-        if not os.path.isdir(tree_path):
-            fail("Không thấy cây source: " + tree, 1)
-            return
-        sketch = find_arduino_sketch(tree_path)
-        if not sketch:
-            fail("Không thấy file sketch .ino trong cây " + tree, 1)
-            return
-        cfg = load_build_config(tree_path)
-        hist["config_file"] = cfg["config_file"] or ""
-        if cfg["config_error"]:
-            append_log("⚠️ Cấu hình trong file bị lỗi, bỏ qua phần lỗi: "
-                       + cfg["config_error"])
-        cli = _arduino_cli_bin()
-        if not shutil.which(cli) and not os.path.exists(cli):
-            fail("Không tìm thấy arduino-cli trên máy (đã cài cùng Arduino IDE).", 1)
-            return
-        avail = {x["fqbn"] for x in arduino_fqbn_list()}
-        fqbn = fqbn_override or cfg.get("fqbn") or default_arduino_fqbn()
-        if fqbn not in avail and not re.fullmatch(
-                r"(esp32|arduino):[a-z0-9_]+:[A-Za-z0-9_\-\.,=]+", fqbn or ""):
-            fail("FQBN không hợp lệ: %r" % fqbn, 1)
-            return
-        board_id = fqbn.split(":")[2].split(",")[0]
-        hist["fqbn"] = fqbn
-        hist["board"] = board_id
-        out_name = "%s-%s" % (cfg.get("name") or tree,
-                              re.sub(r"[^A-Za-z0-9_.-]+", "-", board_id).strip("-."))
-        sketch_dir_abs = (tree_path if sketch["dir"] in (".", "")
-                          else os.path.join(tree_path, sketch["dir"]))
-        append_log("=== Arduino sketch %s — FQBN %s ===" % (sketch["file"], fqbn))
-        # Thư viện phổ biến mà sketch hay cần: tự cài nếu thiếu (lệnh idempotent)
-        text = ""
-        try:
-            for fn in sorted(os.listdir(sketch_dir_abs)):
-                if fn.endswith((".ino", ".h", ".cpp", ".c")):
-                    with open(os.path.join(sketch_dir_abs, fn),
-                              encoding="utf-8", errors="replace") as f:
-                        text += f.read() + "\n"
-        except OSError:
-            pass
-        known_libs = {"TFT_eSPI.h": "TFT_eSPI", "TJpg_Decoder.h": "TJpg_Decoder"}
-        needed = sorted({lib for hdr, lib in known_libs.items() if hdr in text})
-        if needed:
-            append_log("=== Cài đặt thư viện Arduino cần thiết: %s ==="
-                       % ", ".join(needed))
-            rc = run_cmd("%s lib install %s" % (
-                shlex.quote(cli), " ".join(shlex.quote(x) for x in needed)),
-                tree_path, jobs, log_path)
-            if rc != 0:
-                fail("Cài thư viện %s lỗi (exit %d)." % (", ".join(needed), rc), rc)
-                return
-        # Chép TFT_eSPI_User_Setup.h đi kèm đè vào thư viện (đúng README của sketch)
-        setup_src = _find_tft_setup(tree_path)
-        if setup_src:
-            lib_setup = None
-            for cand in (os.path.expanduser("~/Arduino/libraries/TFT_eSPI/User_Setup.h"),
-                         os.path.expanduser("~/.local/share/arduino/libraries/TFT_eSPI/User_Setup.h")):
-                if os.path.isdir(os.path.dirname(cand)):
-                    lib_setup = cand
-                    break
-            if lib_setup:
-                if not os.path.exists(lib_setup + ".orig"):
-                    shutil.copyfile(lib_setup, lib_setup + ".orig")
-                shutil.copyfile(setup_src, lib_setup)
-                append_log("=== Đã áp TFT_eSPI_User_Setup.h vào thư viện TFT_eSPI "
-                           "(bản gốc giữ ở User_Setup.h.orig) ===")
-            else:
-                append_log("⚠️ Thấy TFT_eSPI_User_Setup.h trong source nhưng chưa "
-                           "cài thư viện TFT_eSPI, bỏ qua bước chép đè.")
-        ard_out = os.path.join(tree_path, "ard-build-out")
-        if clean:
-            append_log("=== Xóa thư mục build Arduino cũ (clean build) ===")
-            shutil.rmtree(ard_out, ignore_errors=True)
-        os.makedirs(ard_out, exist_ok=True)
-        append_log("=== Bắt đầu biên dịch Arduino... ===")
-        # arduino-cli goi esptool.py bang python3 trong PATH; PATH cua service
-        # co the thieu pyserial. Uu tien python cua venv ESP-IDF (da co san
-        # esptool+pyserial) bang cach dua bin cua no len dau PATH.
-        py_prefix = ""
-        for cand in sorted(glob.glob(os.path.expanduser(
-                "~/.espressif/python_env/*/bin")), reverse=True):
-            if os.path.exists(os.path.join(cand, "python")) \
-                    or os.path.exists(os.path.join(cand, "python3")):
-                py_prefix = cand + ":"
-                break
-        rc = run_cmd("%s%s compile --fqbn %s --output-dir %s %s" % (
-            ("export PATH=%s:$PATH; " % shlex.quote(py_prefix.rstrip(":")))
-            if py_prefix else "",
-            shlex.quote(cli), shlex.quote(fqbn), shlex.quote(ard_out),
-            shlex.quote(sketch_dir_abs)), tree_path, jobs, log_path)
-        if rc != 0:
-            fail("Build Arduino lỗi (exit %d) — xem log phía trên." % rc, rc)
-            return
-        stem = sketch["stem"]
-        app_bin = os.path.join(ard_out, stem + ".ino.bin")
-        bootloader = os.path.join(ard_out, stem + ".ino.bootloader.bin")
-        partitions = os.path.join(ard_out, stem + ".ino.partitions.bin")
-        hex_file = os.path.join(ard_out, stem + ".ino.hex")
-        downloads = []
-        if os.path.isfile(app_bin):
-            shutil.copyfile(app_bin, os.path.join(OUTPUT_DIR, out_name + "-app.bin"))
-            downloads.append({"label": "File app (%s-app.bin)" % out_name,
-                              "url": "/download/" + out_name + "-app.bin"})
-            merged = False
-            if fqbn.startswith("esp32:") and os.path.isfile(bootloader) \
-                    and os.path.isfile(partitions):
-                esp = _find_esptool_py()
-                py_cands = sorted(glob.glob(os.path.expanduser(
-                    "~/.espressif/python_env/*/bin/python")))
-                py = py_cands[-1] if py_cands else "python3"
-                if esp:
-                    merged_path = os.path.join(OUTPUT_DIR, out_name + "-flash.bin")
-                    rc = run_cmd(
-                        "%s %s --chip esp32 merge_bin -o %s --flash_mode dio "
-                        "--flash_freq 40m --flash_size 4MB 0x1000 %s 0x8000 %s "
-                        "0x10000 %s" % (shlex.quote(py), shlex.quote(esp),
-                                       shlex.quote(merged_path), shlex.quote(bootloader),
-                                       shlex.quote(partitions), shlex.quote(app_bin)),
-                        tree_path, jobs, log_path)
-                    if rc == 0 and os.path.isfile(merged_path):
-                        merged = True
-                        downloads.insert(0, {
-                            "label": "File flash gộp (%s-flash.bin)" % out_name,
-                            "url": "/download/" + out_name + "-flash.bin"})
-                    else:
-                        append_log("⚠️ Gộp flash bằng esptool lỗi, chỉ tải file app.")
-                else:
-                    append_log("⚠️ Không tìm thấy esptool trong core esp32, "
-                               "chỉ tải file app.")
-            downloads.append({"label": "Log build (%s-build.log)" % tree,
-                              "url": "/download/" + tree + "-build.log"})
-            set_downloaded(downloads)
-            if merged:
-                msg = "Build xong! File flash gộp: %.2f MB." % (
-                    os.path.getsize(os.path.join(OUTPUT_DIR, out_name + "-flash.bin"))
-                    / (1024 * 1024))
-            else:
-                msg = "Build xong! File app (%s-app.bin)." % out_name
-            record("success", 0, msg)
-            set_state(status="success", exit_code=0, message=msg,
-                      downloads=downloads, finished_at=time.strftime("%H:%M:%S"))
-            append_log("=== XONG ===")
-            return
-        if os.path.isfile(hex_file):
-            shutil.copyfile(hex_file, os.path.join(OUTPUT_DIR, out_name + "-flash.hex"))
-            downloads = [{"label": "File flash (%s-flash.hex)" % out_name,
-                          "url": "/download/" + out_name + "-flash.hex"},
-                         {"label": "Log build (%s-build.log)" % tree,
-                          "url": "/download/" + tree + "-build.log"}]
-            msg = "Build xong! File flash (%s-flash.hex)." % out_name
-            set_downloaded(downloads)
-            record("success", 0, msg)
-            set_state(status="success", exit_code=0, message=msg,
-                      downloads=downloads, finished_at=time.strftime("%H:%M:%S"))
-            append_log("=== XONG ===")
-            return
-        fail("Biên dịch xong nhưng không thấy file .bin/.hex đầu ra trong "
-             + ard_out, 1)
-    except Exception as e:  # noqa: BLE001
-        fail("Lỗi ngoài dự kiến: %s" % e, 1)
-
-
 def run_build(tree, jobs, clean, target_override=None, sdkconfig_override=None):
     set_state(status="running", tree=tree, exit_code=None, message="Đang build...",
               downloads=[], started_at=time.strftime("%H:%M:%S"), finished_at=None)
@@ -903,7 +568,7 @@ def run_build(tree, jobs, clean, target_override=None, sdkconfig_override=None):
 
     # Ngữ cảnh để ghi lịch sử build (cập nhật dần khi biết board/target/out)
     started_ts = time.time()
-    hist = {"id": uuid.uuid4().hex[:12], "tree": tree, "kind": "espidf", "fqbn": "",
+    hist = {"id": uuid.uuid4().hex[:12], "tree": tree, "kind": "espidf",
             "sdkconfig": sdkconfig_override or "", "target": target_override or "",
             "board": "", "jobs": jobs, "clean": bool(clean), "config_file": ""}
     downloaded = {"flash_file": "", "app_file": "", "log_file": tree + "-build.log"}
@@ -1370,7 +1035,15 @@ def handle_upload(body, content_type):
     try:
         tree, overwritten = extract_archive(save_path, filename, fmt)
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "error": str(e)[:500], "format": fmt}
+        # File hỏng/dở dang: xóa khỏi uploads để không treo lại lần sau
+        try:
+            os.remove(save_path)
+        except OSError:
+            pass
+        return {"ok": False, "format": fmt,
+                "error": "File nén hỏng hoặc tải chưa đầy đủ, không giải nén "
+                         "được (%s). Hãy kiểm tra file gốc giải nén được bình "
+                         "thường rồi tải lại." % str(e)[:200]}
     cfg = load_build_config(os.path.join(SOURCE_DIR, tree))
     return {"ok": True, "tree": tree, "file": filename, "format": fmt,
             "overwritten": overwritten, "config": cfg,
@@ -1456,10 +1129,6 @@ HTML_PAGE = r"""<!DOCTYPE html>
     <select id="target"><option value="">Theo cấu hình trong file / sdkconfig</option></select>
     <label for="boardcfg" style="margin-top:8px">Cấu hình board trong source (configs/…, vd CYD2USB)</label>
     <select id="boardcfg"><option value="">Dùng sdkconfig hiện tại của cây</option></select>
-  </div>
-  <div id="arduinoOpts" style="margin-top:10px;display:none">
-    <label for="fqbnSel">Board Arduino (FQBN)</label>
-    <select id="fqbnSel"></select>
   </div>
   <div style="margin-top:10px">
     <div class="hint" id="configInfo">Chưa chọn cây source.</div>
@@ -1554,30 +1223,18 @@ function applyTreeConfig(treeName) {
   bsel.appendChild(bDef);
   if (!t || !t.config) {
     document.getElementById('espidfOpts').style.display = '';
-    document.getElementById('arduinoOpts').style.display = 'none';
     info.textContent = t ? '' : 'Chưa có cây source nào — tải file nén lên trước.';
     return;
   }
   const cfg = t.config;
-  // Cây Arduino: hiện ô chọn FQBN, ẩn ô target/board ESP-IDF (và ngược lại)
-  const isArduino = (t.kind === 'arduino') || cfg.kind === 'arduino';
-  document.getElementById('espidfOpts').style.display = isArduino ? 'none' : '';
-  document.getElementById('arduinoOpts').style.display = isArduino ? '' : 'none';
-  if (isArduino) {
-    const fsel = document.getElementById('fqbnSel');
-    fsel.innerHTML = '';
-    (cfg.available_fqbns || []).forEach(b => {
-      const o = document.createElement('option');
-      o.value = b.fqbn; o.textContent = b.label + ' (' + b.fqbn + ')';
-      fsel.appendChild(o);
-    });
-    if (cfg.fqbn) {
-      if (![...fsel.options].some(o => o.value === cfg.fqbn)) {
-        const o = document.createElement('option');
-        o.value = cfg.fqbn; o.textContent = cfg.fqbn; fsel.appendChild(o);
-      }
-      fsel.value = cfg.fqbn;
-    }
+  // Cây chưa hoàn chỉnh (thiếu CMakeLists+sdkconfig): ẩn ô build, chỉ để xóa
+  const isUnknown = (t.kind === 'unknown') || cfg.kind === 'unknown';
+  document.getElementById('espidfOpts').style.display = isUnknown ? 'none' : '';
+  if (isUnknown) {
+    info.textContent = 'Cây chưa hoàn chỉnh: thiếu CMakeLists.txt + sdkconfig (ESP-IDF). '
+                       + 'Bấm 🗑️ để xóa thư mục này khỏi máy.';
+    showExistingDownloads(t);
+    return;
   }
   // Tự điền form theo cấu hình trong file; người dùng vẫn sửa tay được.
   if (cfg.jobs) document.getElementById('jobs').value = cfg.jobs;
@@ -1600,23 +1257,16 @@ function applyTreeConfig(treeName) {
   if (cfg.sdkconfig && (cfg.board_configs || []).some(b => b.path === cfg.sdkconfig))
     bsel.value = cfg.sdkconfig;
   const parts = [];
-  if (isArduino) {
-    parts.push('Sketch Arduino: ' + (cfg.sketch || ''));
-    if (cfg.fqbn) parts.push('FQBN: ' + cfg.fqbn);
-    if (cfg.jobs) parts.push('số core: ' + cfg.jobs);
-    if (cfg.config_error) parts.push('⚠️ ' + cfg.config_error);
-  } else {
-    parts.push(cfg.config_file ? ('Có ' + cfg.config_file + ' trong file')
-                               : 'Không có ghostesp-build.json — dùng sdkconfig trong source');
-    if (cfg.target || cfg.detected_target)
-      parts.push('target: ' + (cfg.target || cfg.detected_target));
-    if (cfg.sdkconfig) parts.push('sdkconfig: ' + cfg.sdkconfig);
-    const defs = cfg.sdkconfig_defaults;
-    if (defs) parts.push('sdkconfig_defaults: ' + (Array.isArray(defs) ? defs.join(', ') : defs));
-    if (cfg.jobs) parts.push('số core: ' + cfg.jobs);
-    if (cfg.merge_bin === false) parts.push('không gộp file flash');
-    if (cfg.config_error) parts.push('⚠️ ' + cfg.config_error);
-  }
+  parts.push(cfg.config_file ? ('Có ' + cfg.config_file + ' trong file')
+                             : 'Không có ghostesp-build.json — dùng sdkconfig trong source');
+  if (cfg.target || cfg.detected_target)
+    parts.push('target: ' + (cfg.target || cfg.detected_target));
+  if (cfg.sdkconfig) parts.push('sdkconfig: ' + cfg.sdkconfig);
+  const defs = cfg.sdkconfig_defaults;
+  if (defs) parts.push('sdkconfig_defaults: ' + (Array.isArray(defs) ? defs.join(', ') : defs));
+  if (cfg.jobs) parts.push('số core: ' + cfg.jobs);
+  if (cfg.merge_bin === false) parts.push('không gộp file flash');
+  if (cfg.config_error) parts.push('⚠️ ' + cfg.config_error);
   info.textContent = parts.join(' • ');
   showExistingDownloads(t);
 }
@@ -1635,7 +1285,7 @@ async function loadTrees() {
   treesData.forEach(t => {
     const o = document.createElement('option');
     o.value = t.name;
-    o.textContent = t.name + (t.kind === 'arduino' ? ' (Arduino)' : '')
+    o.textContent = t.name + (t.kind === 'unknown' ? ' (chưa hoàn chỉnh)' : '')
                     + (t.flash_ready ? ' (đã có flash)' : '');
     sel.appendChild(o);
   });
@@ -1723,9 +1373,11 @@ document.getElementById('buildBtn').onclick = async () => {
   const target = document.getElementById('target').value || null;
   const sdkconfig = document.getElementById('boardcfg').value || null;
   const tObj = treesData.find(x => x.name === tree);
-  const kind = (tObj && tObj.kind) || 'espidf';
-  const fqbn = kind === 'arduino'
-    ? (document.getElementById('fqbnSel').value || null) : null;
+  if (tObj && tObj.kind === 'unknown') {
+    setStatus('❌ Cây này chưa hoàn chỉnh (thiếu CMakeLists.txt + sdkconfig) — '
+              + 'hãy xóa bằng nút 🗑️ rồi tải lại bản đầy đủ.', 'failed');
+    return;
+  }
   const btn = document.getElementById('buildBtn');
   btn.disabled = true;
   logOffset = 0;
@@ -1735,7 +1387,7 @@ document.getElementById('buildBtn').onclick = async () => {
   try {
     const j = await fetchJson('/api/build', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({tree, jobs, clean, target, sdkconfig, kind, fqbn})
+      body: JSON.stringify({tree, jobs, clean, target, sdkconfig})
     });
     if (!j.ok) { setStatus('❌ ' + (j.error || 'Lỗi.'), 'failed'); return; }
     startPolling();
@@ -1813,8 +1465,6 @@ async function loadHistory() {
     if (h.board) parts.push('board: ' + h.board);
     else if (h.sdkconfig) parts.push(h.sdkconfig);
     if (h.target) parts.push('target: ' + h.target);
-    if (h.kind === 'arduino') parts.push('Arduino');
-    if (h.fqbn) parts.push('FQBN: ' + h.fqbn);
     if (h.jobs) parts.push(h.jobs + ' core');
     if (h.clean) parts.push('clean');
     if (h.flash_size) parts.push(fmtSize(h.flash_size));
@@ -1843,21 +1493,10 @@ async function loadHistory() {
       }
       sel.value = h.tree;
       applyTreeConfig(h.tree);
-      if (h.kind === 'arduino') {
-        const fsel = document.getElementById('fqbnSel');
-        if (h.fqbn) {
-          if (![...fsel.options].some(o => o.value === h.fqbn)) {
-            const o = document.createElement('option');
-            o.value = h.fqbn; o.textContent = h.fqbn; fsel.appendChild(o);
-          }
-          fsel.value = h.fqbn;
-        }
-      } else {
-        const bsel = document.getElementById('boardcfg');
-        if (h.sdkconfig && [...bsel.options].some(o => o.value === h.sdkconfig)) {
-          bsel.value = h.sdkconfig;
-          bsel.dispatchEvent(new Event('change'));
-        }
+      const bsel = document.getElementById('boardcfg');
+      if (h.sdkconfig && [...bsel.options].some(o => o.value === h.sdkconfig)) {
+        bsel.value = h.sdkconfig;
+        bsel.dispatchEvent(new Event('change'));
       }
       if (h.jobs) document.getElementById('jobs').value = h.jobs;
       if (h.target) document.getElementById('target').value = h.target;
@@ -1954,7 +1593,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # client đã ngắt (điện thoại mất mạng/đóng tab): bỏ qua
 
     def _send_text(self, body, ctype="text/html; charset=utf-8", code=200):
         data = body.encode("utf-8") if isinstance(body, str) else body
@@ -1963,7 +1605,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # client đã ngắt (điện thoại mất mạng/đóng tab): bỏ qua
 
     def do_GET(self):
         u = urlparse(self.path)
@@ -2039,41 +1684,30 @@ class Handler(BaseHTTPRequestHandler):
             if sdkconfig is not None and not isinstance(sdkconfig, str):
                 self._send_json({"ok": False, "error": "sdkconfig không hợp lệ."}, 400)
                 return
-            # Loại cây: web gửi kèm kind thì theo web, không thì tự nhận diện
-            # (ESP-IDF khi có CMakeLists+sdkconfig, Arduino khi có sketch .ino)
-            kind_req = body.get("kind") if body.get("kind") in ("espidf", "arduino") else None
-            fqbn = body.get("fqbn") or None
-            if fqbn is not None and not isinstance(fqbn, str):
-                self._send_json({"ok": False, "error": "FQBN không hợp lệ."}, 400)
-                return
-            is_espidf = os.path.isdir(tree_path) and \
-                os.path.exists(os.path.join(tree_path, "CMakeLists.txt")) and bool(
-                    file_cfg.get("available_sdkconfigs") or file_cfg.get("detected_target")
-                    or file_cfg.get("config_file"))
-            sketch_found = find_arduino_sketch(tree_path) if os.path.isdir(tree_path) else None
-            kind = kind_req or ("espidf" if is_espidf else
-                                ("arduino" if sketch_found else "espidf"))
             with state_lock:
                 if state["status"] == "running":
                     self._send_json({"ok": False,
                                      "error": "Đang build cây khác, đợi xong đã."}, 409)
                     return
             jobs = max(1, min(32, jobs))
-            if kind == "arduino":
-                build_thread = threading.Thread(
-                    target=run_arduino_build, args=(tree, jobs, clean, fqbn),
-                    daemon=True)
-            else:
-                build_thread = threading.Thread(
-                    target=run_build, args=(tree, jobs, clean, target, sdkconfig),
-                    daemon=True)
+            build_thread = threading.Thread(
+                target=run_build, args=(tree, jobs, clean, target, sdkconfig),
+                daemon=True)
             build_thread.start()
             self._send_json({"ok": True, "tree": tree})
         elif u.path == "/api/upload":
             if length > MAX_UPLOAD_BYTES:
                 self._send_json({"ok": False, "error": "File quá lớn (>600 MB)."}, 413)
                 return
-            body = self.rfile.read(length)
+            body = self.rfile.read(length) if length > 0 else b""
+            if len(body) < length:
+                # Client ngắt kết nối giữa chừng: không xử lý file dở dang nữa
+                self._send_json({"ok": False,
+                                 "error": "Upload bị đứt giữa chừng (nhận được "
+                                          "%d/%d byte) — có thể do mất kết nối "
+                                          "khi đang tải. Hãy tải lại file."
+                                          % (len(body), length)}, 400)
+                return
             result = handle_upload(body, self.headers.get("Content-Type") or "")
             self._send_json(result, 200 if result.get("ok") else 400)
         elif u.path == "/api/tree/delete":
