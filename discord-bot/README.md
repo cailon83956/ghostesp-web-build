@@ -43,7 +43,7 @@ file `.env`). Token chỉ nằm trên máy build trong `.env` (đã chặn commi
 bằng `.gitignore`) — tuyệt đối không push token lên GitHub; lộ token thì
 vào Developer Portal bấm Reset Token.
 
-## Lệnh trong Discord (slash `/`, gõ `/` cũ vẫn dùng được)
+## Lệnh trong Discord (slash `/` — gõ `!` cũ vẫn dùng được)
 
 | Lệnh | Việc |
 |---|---|
