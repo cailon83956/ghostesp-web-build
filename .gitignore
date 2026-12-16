@@ -6,3 +6,4 @@ build-history.json
 build-history.json.tmp
 discord-bot/.env
 discord-bot/__pycache__/
+!discord-bot/.env.example
