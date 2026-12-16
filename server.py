@@ -34,6 +34,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -91,6 +92,8 @@ state = {
 }
 log_lines = []
 build_thread = None
+_active_proc = None
+_active_proc_lock = threading.Lock()
 
 # Lịch sử build: lưu bền ở build-history.json cạnh server.py (mới nhất trước)
 HISTORY_FILE = os.path.join(SCRIPT_DIR, "build-history.json")
@@ -537,6 +540,28 @@ def list_trees():
 
 
 # ---------------------------------------------------------------- build
+def _set_active_proc(p):
+    global _active_proc
+    with _active_proc_lock:
+        _active_proc = p
+
+
+def cancel_active_build():
+    """Gửi SIGTERM cho cả nhóm tiến trình của lệnh build đang chạy."""
+    with _active_proc_lock:
+        proc = _active_proc
+    if proc is None or proc.poll() is not None:
+        return False
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        try:
+            proc.terminate()
+        except Exception:  # noqa: BLE001
+            return False
+    return True
+
+
 def run_cmd(cmd, cwd, jobs, log_path):
     """Chạy 1 lệnh bash, ghi log theo từng dòng, trả về exit code."""
     env = dict(os.environ)
@@ -546,15 +571,20 @@ def run_cmd(cmd, cwd, jobs, log_path):
         cwd=cwd, env=env,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, bufsize=1, errors="replace",
+        start_new_session=True,
     )
-    with open(log_path, "a", encoding="utf-8", errors="replace") as lf:
-        for line in proc.stdout:
-            line = line.rstrip("\n")
-            append_log(line)
-            lf.write(line + "\n")
-            lf.flush()
-    proc.wait()
-    return proc.returncode
+    _set_active_proc(proc)
+    try:
+        with open(log_path, "a", encoding="utf-8", errors="replace") as lf:
+            for line in proc.stdout:
+                line = line.rstrip("\n")
+                append_log(line)
+                lf.write(line + "\n")
+                lf.flush()
+        proc.wait()
+        return proc.returncode
+    finally:
+        _set_active_proc(None)
 
 
 def run_build(tree, jobs, clean, target_override=None, sdkconfig_override=None):
@@ -1695,6 +1725,18 @@ class Handler(BaseHTTPRequestHandler):
                 daemon=True)
             build_thread.start()
             self._send_json({"ok": True, "tree": tree})
+        elif u.path == "/api/build/cancel":
+            self.rfile.read(length)
+            with state_lock:
+                running = state.get("status") == "running"
+            if not running:
+                self._send_json({"ok": False,
+                                 "error": "Hiện không có build nào đang chạy."}, 409)
+            elif cancel_active_build():
+                self._send_json({"ok": True})
+            else:
+                self._send_json({"ok": False,
+                                 "error": "Không tìm thấy tiến trình build để hủy."}, 409)
         elif u.path == "/api/upload":
             if length > MAX_UPLOAD_BYTES:
                 self._send_json({"ok": False, "error": "File quá lớn (>600 MB)."}, 413)
