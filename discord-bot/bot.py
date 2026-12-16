@@ -30,7 +30,13 @@ ENV_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
 
 intents = discord.Intents.default()
 intents.message_content = True  # bắt buộc để đọc lệnh prefix, bật trong Developer Portal
-bot = commands.Bot(command_prefix="!", intents=intents)
+bot = commands.Bot(
+    command_prefix="!",
+    intents=intents,
+    help_command=None,  # dùng lệnh !help tự viết bằng tiếng Việt ở dưới
+    description="Bot build GhostESP qua Discord — tải source lên, build ESP-IDF, "
+                "tải file flash về ngay trong kênh chat. Gõ !help để xem lệnh.",
+)
 
 
 # ------------------------------------------------------------------ HTTP API
@@ -97,13 +103,47 @@ def _tail_lines(text, n):
 
 
 # ------------------------------------------------------------------ lệnh bot
-@bot.command(brief="Chào bot")
+@bot.command(brief="Chào bot", aliases=["kiemtra", "alive"])
 async def ping(ctx):
     """Kiểm tra bot còn sống không."""
-    await ctx.send("🏓 Pong! Bot đang online, web build API: " + API_BASE)
+    await ctx.send("🏓 Bot đây, đang trực tuyến! Web build API: " + API_BASE)
 
 
-@bot.command(brief="Liệt kê cây source")
+@bot.command(brief="Xem hướng dẫn dùng bot", name="help")
+async def help_cmd(ctx):
+    """!help — liệt kê tất cả lệnh của bot."""
+    lines = ["**🤖 Bot GhostESP Build — các lệnh có sẵn:**", ""]
+    for cmd in sorted(bot.commands, key=lambda c: c.name):
+        if cmd.name == "help":
+            continue
+        short = (cmd.help or cmd.brief or "").strip().splitlines()
+        desc = short[0].strip() if short else ""
+        alias = (" (bí danh: " + ", ".join("!" + a for a in cmd.aliases) + ")") \
+            if getattr(cmd, "aliases", None) else ""
+        lines.append("• `!%s`%s — %s" % (cmd.name, alias, desc))
+    lines.append("")
+    lines.append("Cây có dấu cách trong tên thì đặt trong nháy kép, "
+                 "ví dụ: `!build \"Claude cu to\"`.")
+    await send_long(ctx, "\n".join(lines))
+
+
+@bot.event
+async def on_command_error(ctx, error):
+    """Báo lỗi lệnh bằng tiếng Việt thay vì tiếng Anh mặc định."""
+    if isinstance(error, commands.CommandNotFound):
+        await ctx.send("❓ Không có lệnh đó. Gõ `!help` để xem danh sách lệnh.")
+    elif isinstance(error, commands.MissingRequiredArgument):
+        await ctx.send("❌ Thiếu đối số. Gõ `!help` để xem cách dùng lệnh.")
+    elif isinstance(error, commands.BadArgument):
+        await ctx.send("❌ Đối số không hợp lệ. Gõ `!help` để xem cách dùng lệnh.")
+    elif isinstance(error, commands.CommandOnCooldown):
+        await ctx.send("⏳ Thao tác quá nhanh, đợi vài giây rồi thử lại.")
+    else:
+        print("Lỗi lệnh %s: %r" % (ctx.command, error), flush=True)
+        await ctx.send("❌ Có lỗi xảy ra khi chạy lệnh, thử lại sau hoặc xem log máy build.")
+
+
+@bot.command(brief="Liệt kê cây source", aliases=["cay", "danhsach"])
 async def trees(ctx):
     """!trees — liệt kê các cây source trên máy build (ESP-IDF)."""
     j = await api("GET", "/api/trees")
@@ -122,7 +162,7 @@ async def trees(ctx):
     await send_long(ctx, "\n".join(lines))
 
 
-@bot.command(brief="Trạng thái build hiện tại")
+@bot.command(brief="Trạng thái build hiện tại", aliases=["trangthai"])
 async def status(ctx):
     """!status — xem build đang chạy/dừng ở đâu + vài dòng log cuối."""
     s = await api("GET", "/api/status")
@@ -149,7 +189,7 @@ async def log(ctx, lines: int = 30):
     await send_long(ctx, "```\n" + "\n".join(tail) + "\n```")
 
 
-@bot.command(brief="Xem lịch sử build")
+@bot.command(brief="Xem lịch sử build", aliases=["lichsu"])
 async def history(ctx, n: int = 10):
     """!history [số mục] — các lần build gần nhất, kèm link tải trong web UI."""
     j = await api("GET", "/api/history")
@@ -168,7 +208,7 @@ async def history(ctx, n: int = 10):
     await send_long(ctx, "\n".join(lines))
 
 
-@bot.command(brief="Hủy build đang chạy")
+@bot.command(brief="Hủy build đang chạy", aliases=["huy"])
 async def cancel(ctx):
     """!cancel — hủy lần build đang chạy dở."""
     r = await api("POST", "/api/build/cancel", {})
@@ -178,14 +218,14 @@ async def cancel(ctx):
         await ctx.send("❌ " + (r.get("error") or "Không hủy được."))
 
 
-@bot.command(brief="Xóa log trên màn hình")
+@bot.command(brief="Xóa log trên màn hình", aliases=["xoalog"])
 async def clearlog(ctx):
     """!clearlog — xóa log build trong bộ nhớ của web server."""
     r = await api("POST", "/api/log/clear", {})
     await ctx.send("🧹 Đã xóa log." if r.get("ok") else "❌ " + (r.get("error") or "Lỗi"))
 
 
-@bot.command(brief="Xóa cây source")
+@bot.command(brief="Xóa cây source", aliases=["xoa"])
 async def delete(ctx, *, tree_name: str = ""):
     """!delete <tên cây> — xóa cây source (hỏi xác nhận trước khi xóa)."""
     tree = tree_name.strip().strip('"')
@@ -222,7 +262,7 @@ async def delete(ctx, *, tree_name: str = ""):
         await ctx.send("❌ Xóa thất bại: " + (r.get("error") or "Lỗi"))
 
 
-@bot.command(brief="Tải source lên từ file đính kèm")
+@bot.command(brief="Tải source lên từ file đính kèm", aliases=["tai", "up"])
 async def upload(ctx):
     """!upload — đính kèm file .zip/.tar.* vào cùng tin nhắn để tải source lên máy build."""
     if not ctx.message.attachments:
@@ -246,7 +286,7 @@ async def upload(ctx):
         await msg.edit(content="❌ Tải lên thất bại: " + (r.get("error") or "Lỗi"))
 
 
-@bot.command(brief="Build một cây source")
+@bot.command(brief="Build một cây source", aliases=["xay", "bd"])
 async def build(ctx, *, args: str = ""):
     """!build <tên cây> [board] [jobs=N] [--clean]
 
@@ -387,8 +427,9 @@ def load_token():
 
 @bot.event
 async def on_ready():
-    print("Bot đã online: %s (guilds: %s)" % (
-        bot.user, ", ".join(g.name for g in bot.guilds) or "(chưa vào server nào)"),
+    await bot.change_presence(activity=discord.Game(name="!help để xem lệnh"))
+    print("Bot đã trực tuyến: %s (máy chủ: %s)" % (
+        bot.user, ", ".join(g.name for g in bot.guilds) or "(chưa vào máy chủ nào)"),
         flush=True)
 
 
